@@ -58,6 +58,25 @@ Các biến quan trọng trong `.env`:
 - `FINAL_WAIT_MS` – thời gian chờ cuối trước khi đóng trình duyệt (ms)
 - `MIN_DELAY`, `MAX_DELAY` – khoảng random (giây) nghỉ giữa mỗi số báo danh để giảm tải lên server
 
+### Cấu trúc bảng (schema)
+
+Cột của bảng kết quả, khoá chính, cách nhóm sheet và sắp xếp khi xuất Excel đều khai báo trong `.env`; biến nào bỏ trống thì dùng mặc định trong `Schema.py` (bảng điểm tuyển sinh lớp 10 hiện tại). Xem ví dụ đầy đủ trong `.env.example`.
+
+| Biến | Ý nghĩa | Ví dụ |
+|---|---|---|
+| `TABLE_NAME` | Bảng SQLite chứa kết quả | `diem_thi` |
+| `STATUS_TABLE_NAME` | Bảng ghi SBD đã tra xong (mặc định `<TABLE_NAME>_trang_thai`) | `trang_thai` |
+| `COLUMNS` | Các cột theo thứ tự ô `<td>`, dạng `name[:label[:type[:index]]]`; `type` là `text` hoặc `number`, `index` là vị trí ô (bỏ trống = theo thứ tự) | `sbd:Số báo danh, tong:Tổng:number` |
+| `KEY_COLUMN` | Cột chứa SBD (mặc định cột đầu) | `sbd` |
+| `PRIMARY_KEY` | Các cột khoá chính | `sbd, mon_chuyen` |
+| `EXPORT_COLUMNS` | Cột xuất ra Excel, theo thứ tự (trống = tất cả) | `sbd, ho_va_ten, tong_chuyen` |
+| `GROUP_BY` | Mỗi giá trị của cột này thành một sheet (trống = một sheet) | `mon_chuyen` |
+| `SORT_BY` | Khoá sắp xếp `column[:asc\|desc]`, khoá đầu ưu tiên cao nhất | `tong_chuyen:desc, ho_va_ten:asc` |
+| `BOTTOM_VALUES` | Dòng có giá trị này ở cột sắp xếp bị đẩy xuống cuối | `Vắng` |
+| `DEFAULT_GROUP` | Tên sheet khi không nhóm / giá trị nhóm trống | `All` |
+
+Cột kiểu `number` được ghi vào Excel dạng số; giá trị không phải số (vd. `Vắng`) giữ nguyên và xếp sau các số. Schema sai (cột không tồn tại, trùng tên, `order` sai...) sẽ báo lỗi ngay khi khởi động. Nếu đổi `COLUMNS`/`PRIMARY_KEY` trong khi `data/output.sqlite3` đã có bảng cũ, crawler sẽ dừng và báo lệch cột: hãy đặt `TABLE_NAME`/`STATUS_TABLE_NAME` mới hoặc dùng database khác.
+
 Lưu ý: `.env` không nên chứa thông tin nhạy cảm đã commit — file `.env.example` chỉ là mẫu.
 
 ---
@@ -96,7 +115,8 @@ python Main.py
 ├── Crawler.py         # Luồng thu thập chính: điều khiển Playwright, xử lý CAPTCHA, lưu vào SQLite
 ├── Captcha.py         # Tiền xử lý ảnh CAPTCHA và gọi OCR (ddddocr)
 ├── Main.py            # Entrypoint: load .env, khởi tạo Crawler, gọi exporter
-├── SortWorker.py      # Chia/ gom/ xuất dữ liệu ra Excel theo môn chuyên
+├── Schema.py          # Đọc khai báo cấu trúc bảng (cột, nhóm, sắp xếp) từ .env
+├── SortWorker.py      # Nhóm/ sắp xếp/ xuất dữ liệu ra Excel theo schema
 ├── requirements.txt   # Thư viện cần cài
 ├── .env.example       # Mẫu biến môi trường
 ├── .gitignore

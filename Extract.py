@@ -2,6 +2,8 @@ import csv
 import sqlite3
 from contextlib import closing
 
+from Schema import load_schema
+
 
 def export_tables_to_csv(db_path, tables):
     try:
@@ -27,7 +29,6 @@ def export_tables_to_csv(db_path, tables):
 
 # Configuration
 DB_NAME = "data/output.sqlite3"
-TABLES_TO_EXPORT = ["diem_thi"]
 
 if __name__ == "__main__":
-    export_tables_to_csv(DB_NAME, TABLES_TO_EXPORT)
+    export_tables_to_csv(DB_NAME, [load_schema().table])

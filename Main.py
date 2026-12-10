@@ -1,5 +1,6 @@
 from Crawler import DiemThiCrawler as Crawler
-from SortWorker import MonChuyenExporter as Exporter
+from SortWorker import ExcelExporter as Exporter
+from Schema import load_schema
 import os
 from dotenv import load_dotenv
 
@@ -15,6 +16,8 @@ def main():
     final_wait_ms = int(os.getenv("FINAL_WAIT_MS", "3000"))
     min_delay = float(os.getenv("MIN_DELAY", "1.0"))
     max_delay = float(os.getenv("MAX_DELAY", "2.0"))
+    # Cấu trúc bảng (cột, nhóm, sắp xếp) khai báo qua .env, xem Schema.py
+    schema = load_schema()
 
     crawler = Crawler(
         start=start,
@@ -26,6 +29,7 @@ def main():
         final_wait_ms=final_wait_ms,
         min_delay=min_delay,
         max_delay=max_delay,
+        schema=schema,
     )
 
     # Run the crawler to populate the database
@@ -35,7 +39,7 @@ def main():
     exporter = Exporter(
         output_excel_path=output_excel,
         database_path=crawler.database_path,
-        table_name=crawler.table_name,
+        schema=schema,
     )
     exporter.process_and_export_from_database()
 

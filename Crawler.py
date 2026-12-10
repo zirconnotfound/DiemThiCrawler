@@ -13,6 +13,7 @@ import requests
 from bs4 import BeautifulSoup, SoupStrainer
 
 from Captcha import read_captcha
+from Schema import Schema, SchemaError, load_schema
 
 CAPTCHA_FIELDS = ("captcha_code", "captcha_check", "BDC_UserSpecifiedCaptchaId")
 
@@ -96,26 +97,15 @@ class DiemThiCrawler:
         response_timeout: float = 1.0,
         final_wait_ms: int = 3000,
         url: str = None,
+        schema: Schema = None,                      # None = đọc từ .env / biến môi trường
     ):
         self.start = start
         self.end = end
         self.database_path = os.path.join("data", "output.sqlite3")
-        self.table_name = "diem_thi"
-        self.status_table_name = "trang_thai"
-        self.db_columns = [
-            "sbd",
-            "ho_va_ten",
-            "diem_toan",
-            "diem_anh",
-            "diem_van",
-            "diem_ut",
-            "diem_kk",
-            "tong_khong_chuyen",
-            "mon_chuyen",
-            "diem_chuyen",
-            "tong_chuyen",
-            "ghi_chu",
-        ]
+        self.schema = schema or load_schema()
+        self.table_name = self.schema.table
+        self.status_table_name = self.schema.status_table
+        self.db_columns = self.schema.names
 
         self.base = base_url.rstrip("/")
         self.post_path = post_path
@@ -222,16 +212,31 @@ class DiemThiCrawler:
 
     def _ensure_tables(self, connection: sqlite3.Connection) -> None:
         column_definitions = [f'"{name}" TEXT' for name in self.db_columns]
+        primary_key = ", ".join(f'"{name}"' for name in self.schema.primary_key)
         with connection:
             connection.execute(
                 f'CREATE TABLE IF NOT EXISTS "{self.table_name}" '
-                f'({", ".join(column_definitions)}, PRIMARY KEY ("sbd", "mon_chuyen"))'
+                f'({", ".join(column_definitions)}, PRIMARY KEY ({primary_key}))'
             )
             # SBD đã tra xong, kể cả khi không có dòng điểm nào
             connection.execute(
                 f'CREATE TABLE IF NOT EXISTS "{self.status_table_name}" '
                 f'(sbd TEXT PRIMARY KEY, so_dong INTEGER NOT NULL, '
                 f'cap_nhat TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)'
+            )
+        self._check_table_matches_schema(connection)
+
+    def _check_table_matches_schema(self, connection: sqlite3.Connection) -> None:
+        """Bảng tạo từ schema cũ sẽ không tự đổi cột: báo lỗi thay vì ghi lệch cột."""
+        info = connection.execute(f'PRAGMA table_info("{self.table_name}")').fetchall()
+        existing = [row["name"] for row in info]
+        existing_pk = [row["name"] for row in sorted(info, key=lambda r: r["pk"]) if row["pk"]]
+        if existing != self.db_columns or existing_pk != self.schema.primary_key:
+            raise SchemaError(
+                f'Bảng "{self.table_name}" trong {self.database_path} có cột {existing} '
+                f'(khoá {existing_pk}), khác schema: cột {self.db_columns} '
+                f'(khoá {self.schema.primary_key}). Hãy đặt TABLE_NAME/STATUS_TABLE_NAME '
+                f'mới trong .env hoặc dùng database khác.'
             )
 
     def _save_result(self, connection: sqlite3.Connection, sbd: str, rows: list) -> None:
@@ -250,7 +255,7 @@ class DiemThiCrawler:
 
     def _load_existing_sbds(self, connection: sqlite3.Connection) -> set:
         cursor = connection.execute(
-            f'SELECT "{self.db_columns[0]}" FROM "{self.table_name}" '
+            f'SELECT "{self.schema.key}" FROM "{self.table_name}" '
             f'UNION SELECT sbd FROM "{self.status_table_name}"'
         )
         return {str(row[0]) for row in cursor if row[0] is not None}
@@ -357,11 +362,13 @@ class DiemThiCrawler:
                             if rows is None:
                                 # Trang lạ: không lưu trạng thái, lần chạy sau sẽ tra lại
                                 print(f"[{num}] Không thấy bảng kết quả")
-                            elif any(len(row) != len(self.db_columns) for row in rows):
-                                print(f"[{num}] Số cột không khớp db_columns, không lưu")
                             else:
-                                self._save_result(connection, num, rows)
-                                print(f"[{num}] OK - {len(rows)} dòng")
+                                values = [self.schema.row_from_cells(row) for row in rows]
+                                if any(v is None for v in values):
+                                    print(f"[{num}] Số ô không khớp schema, không lưu")
+                                else:
+                                    self._save_result(connection, num, values)
+                                    print(f"[{num}] OK - {len(rows)} dòng")
                             solved = True
                             break
                         else:
