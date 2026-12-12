@@ -1,5 +1,4 @@
 beautifulsoup4==4.13.4
-pandas==2.3.0
 playwright==1.52.0
 Requests==2.32.4
 opencv-python==4.13.0.90

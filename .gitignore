@@ -205,3 +205,10 @@ data/
 __marimo__/
 *.csv
 *.xlsx
+
+# Ảnh debug của Captcha.py (debug=True)
+debug_preprocess/
+
+# Bản sao lưu môi trường cũ (trước khi chuyển sang uv)
+.venv.*/
+requirements.frozen-*.txt
