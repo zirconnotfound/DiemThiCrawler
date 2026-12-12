@@ -31,7 +31,7 @@ SEARCH_PATH = (
 # Field cố định của POST; keyword (SBD), securityToken và CAPTCHA được thêm khi gửi
 SEARCH_FIELDS = {
     "service": "Content.Decl.DataSet.Grouping.select",
-    "itemId": "6a460ec2f27bb143f004ca12",   # bộ dữ liệu năm 2026, đổi khi tra năm khác
+    "itemId": "6a460ec2f27bb143f004ca12",   # mặc định: TS lớp 10 năm 2026, đổi bằng ITEM_ID
     "layout": "Decl.DataSet.Detail.default",
     "type": "Decl.DataSet",
     "gridModuleParentId": "16",
@@ -96,8 +96,9 @@ class DiemThiCrawler:
         timeout: float = 15.0,
         response_timeout: float = 1.0,
         final_wait_ms: int = 3000,
-        url: str = None,
+        url: str = None,                            # URL trang tra cứu, thay cho base_url + form_page_path
         schema: Schema = None,                      # None = đọc từ .env / biến môi trường
+        item_id: str = None,                        # mã bộ dữ liệu, None = itemId trong base_fields
     ):
         self.start = start
         self.end = end
@@ -107,9 +108,16 @@ class DiemThiCrawler:
         self.status_table_name = self.schema.status_table
         self.db_columns = self.schema.names
 
+        if url:
+            parts = urlsplit(url.strip())
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                raise ValueError(f"URL không hợp lệ: {url!r}")
+            base_url = f"{parts.scheme}://{parts.netloc}"
+            form_page_path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
         self.base = base_url.rstrip("/")
         self.post_path = post_path
-        self.form_page_path = form_page_path or url
+        self.form_page_path = form_page_path
         self.site = site
         self.captcha_path = captcha_path
         self.captcha_width = captcha_width
@@ -117,6 +125,8 @@ class DiemThiCrawler:
         self.keyword_field = keyword_field
         self.csrf_field = csrf_field
         self.base_fields = dict(SEARCH_FIELDS if base_fields is None else base_fields)
+        if item_id and item_id.strip():
+            self.base_fields["itemId"] = item_id.strip()
         self.jwt_cookie_name = jwt_cookie_name
         self.timeout = float(timeout)
 

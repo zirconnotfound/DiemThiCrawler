@@ -6,6 +6,10 @@ from dotenv import load_dotenv
 
 def main():
     load_dotenv()
+    # Trang tra cứu; bỏ trống thì dùng mặc định trong Crawler
+    url = os.getenv("URL")
+    # Mã bộ dữ liệu (kỳ thi) cần tra
+    item_id = os.getenv("ITEM_ID")
     # Read numeric configuration from environment (fall back to defaults)
     start = int(os.getenv("START", "350001"))
     end = int(os.getenv("END", "350999"))
@@ -30,6 +34,8 @@ def main():
         min_delay=min_delay,
         max_delay=max_delay,
         schema=schema,
+        url=url,
+        item_id=item_id,
     )
 
     # Run the crawler to populate the database

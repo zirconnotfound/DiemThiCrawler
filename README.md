@@ -23,17 +23,11 @@
 
 ## 🛠️ Yêu cầu
 
-- Python 3.8+ (hoạt động với 3.10/3.12 theo thử nghiệm).
-- Các thư viện: được liệt kê trong `requirements.txt`. Cài bằng:
+- [uv](https://docs.astral.sh/uv/) để quản lý Python và thư viện (Python 3.12+, ghi trong `.python-version`).
+- Các thư viện được khai báo trong `pyproject.toml`, phiên bản khoá trong `uv.lock`. Cài bằng:
 
 ```bash
-pip install -r requirements.txt
-```
-
-- Playwright cần được cài và cài browser binaries:
-
-```bash
-python -m playwright install
+uv sync
 ```
 
 ---
@@ -48,6 +42,8 @@ cp .env.example .env
 
 Các biến quan trọng trong `.env`:
 
+- `URL` – địa chỉ trang tra cứu (mặc định: `https://hatinh.edu.vn/tracuudiemthi_ts10`). Biến này không đổi bộ dữ liệu được tra, việc đó do `ITEM_ID` quyết định
+- `ITEM_ID` – mã bộ dữ liệu (kỳ thi). Lấy ở thuộc tính `data-id` của link kỳ thi (`class="dataset-link"`) trong mã nguồn trang `URL`. Bỏ trống thì tra tuyển sinh lớp 10 năm 2026
 - `START` – bắt đầu của dải SBD (mặc định: 350001)
 - `END` – kết thúc của dải SBD (mặc định: 350999)
 - `OUTPUT_FILE` – đường dẫn/ tên file excel đầu ra (mặc định trong `.env.example`)
@@ -83,25 +79,18 @@ Lưu ý: `.env` không nên chứa thông tin nhạy cảm đã commit — file 
 
 ## 🚀 Chạy chương trình
 
-1. Tạo môi trường ảo (khuyến nghị):
+1. Cài phụ thuộc (uv tự tạo `.venv`):
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate   # macOS/Linux
-.venv\\Scripts\\activate     # Windows PowerShell
+uv sync
 ```
 
-2. Cài phụ thuộc và Playwright:
-
-```bash
-pip install -r requirements.txt
-python -m playwright install
-```
+2. Luôn chạy qua `uv run`. Gõ `python Main.py` khi chưa kích hoạt `.venv` sẽ dùng Python hệ thống và báo `ModuleNotFoundError`.
 
 3. Chuẩn bị `.env` như ý và chạy:
 
 ```bash
-python Main.py
+uv run Main.py
 ```
 
 4. Kết quả: chương trình lưu dữ liệu vào `data/output.sqlite3`. Sau khi kết thúc, `Main.py` sẽ gọi `SortWorker` để xuất file Excel (theo `OUTPUT_FILE` trong `.env`).
@@ -117,7 +106,8 @@ python Main.py
 ├── Main.py            # Entrypoint: load .env, khởi tạo Crawler, gọi exporter
 ├── Schema.py          # Đọc khai báo cấu trúc bảng (cột, nhóm, sắp xếp) từ .env
 ├── SortWorker.py      # Nhóm/ sắp xếp/ xuất dữ liệu ra Excel theo schema
-├── requirements.txt   # Thư viện cần cài
+├── pyproject.toml     # Khai báo thư viện (uv)
+├── uv.lock            # Phiên bản đã khoá
 ├── .env.example       # Mẫu biến môi trường
 ├── .gitignore
 ├── data/              # (tự tạo) Chứa output.sqlite3
@@ -129,8 +119,8 @@ python Main.py
 
 ## 📝 Ghi chú quan trọng / Troubleshooting
 
-- Nếu Playwright báo lỗi thiếu trình duyệt, chạy `python -m playwright install`.
-- Môi trường cục bộ cần có `pandas`, `playwright`, `beautifulsoup4`, `ddddocr`, `opencv-python` như trong `requirements.txt`.
+- Lỗi `ModuleNotFoundError`: chạy `uv sync` rồi `uv run Main.py`. Trong IDE, chọn interpreter `.venv\Scripts\python.exe`.
+- Thêm thư viện mới bằng `uv add <tên>`, không dùng `pip install`.
 - Nếu bạn thấy lỗi về `.body()` (Protocol error: No data found...), đã implement cơ chế bỏ qua response không đọc được và log warning — điều này là bình thường cho một số loại response không có body.
 - SQLite: `data/output.sqlite3` là lưu trữ chính; sao lưu file này nếu cần giữ kết quả lâu dài.
 
