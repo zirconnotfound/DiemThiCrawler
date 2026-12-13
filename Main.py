@@ -20,6 +20,8 @@ def main():
     final_wait_ms = int(os.getenv("FINAL_WAIT_MS", "3000"))
     min_delay = float(os.getenv("MIN_DELAY", "1.0"))
     max_delay = float(os.getenv("MAX_DELAY", "2.0"))
+    # Dừng sớm sau chừng này SBD liên tiếp không có dữ liệu (0 = luôn chạy tới END)
+    max_consecutive_empty = int(os.getenv("MAX_CONSECUTIVE_EMPTY", "50"))
     # Cấu trúc bảng (cột, nhóm, sắp xếp) khai báo qua .env, xem Schema.py
     schema = load_schema()
 
@@ -36,6 +38,7 @@ def main():
         schema=schema,
         url=url,
         item_id=item_id,
+        max_consecutive_empty=max_consecutive_empty,
     )
 
     # Run the crawler to populate the database

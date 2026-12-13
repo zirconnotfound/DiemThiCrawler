@@ -20,6 +20,9 @@ CAPTCHA_FIELDS = ("captcha_code", "captcha_check", "BDC_UserSpecifiedCaptchaId")
 THROTTLE_STATUSES = (429, 503)
 MAX_BACKOFF_SECONDS = 300.0
 
+# Trang trả về khi SBD không tồn tại: không có bảng, chỉ có dòng thông báo này
+NOT_FOUND_TEXT = "Không tìm thấy kết quả tìm kiếm"
+
 _IMG_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF")
 
 # Request mà nút tìm kiếm trên trang gửi đi (tải lại module Content.Listing).
@@ -99,6 +102,7 @@ class DiemThiCrawler:
         url: str = None,                            # URL trang tra cứu, thay cho base_url + form_page_path
         schema: Schema = None,                      # None = đọc từ .env / biến môi trường
         item_id: str = None,                        # mã bộ dữ liệu, None = itemId trong base_fields
+        max_consecutive_empty: int = 50,            # dừng mềm, 0 = luôn chạy tới end
     ):
         self.start = start
         self.end = end
@@ -132,6 +136,7 @@ class DiemThiCrawler:
 
         self.max_captcha_attempts = int(max_captcha_attempts)
         self.max_rounds = int(max_rounds)
+        self.max_consecutive_empty = int(max_consecutive_empty)
         self.round_pause_ms = int(round_pause_ms)
         self.min_delay = float(min_delay)
         self.max_delay = float(max_delay)
@@ -270,6 +275,14 @@ class DiemThiCrawler:
         )
         return {str(row[0]) for row in cursor if row[0] is not None}
 
+    def _max_found_sbd(self, connection: sqlite3.Connection) -> int:
+        """SBD lớn nhất đã có dữ liệu trong database, -1 nếu chưa có."""
+        cursor = connection.execute(
+            f'SELECT "{self.schema.key}" FROM "{self.table_name}" '
+            f'UNION SELECT sbd FROM "{self.status_table_name}" WHERE so_dong > 0'
+        )
+        return max((int(row[0]) for row in cursor if str(row[0]).isdigit()), default=-1)
+
     # ============================ Parse HTML ============================
     def extract_scores_from_html(self, html):
         """
@@ -332,6 +345,12 @@ class DiemThiCrawler:
                     print(f"Warning: could not open form page: {e}")
                     self._backoff(e, 1)
 
+            max_found = self._max_found_sbd(connection)
+            # SBD không tìm thấy nằm trên max_found. Chưa lưu vì có thể đã vượt quá SBD cuối
+            # hoặc chưa công bố điểm; chỉ lưu khi thấy dữ liệu ở SBD lớn hơn (khoảng trống thật).
+            unconfirmed = []
+            stopped = False
+
             for round_no in range(1, self.max_rounds + 1):
                 if not pending_numbers:
                     break
@@ -369,10 +388,22 @@ class DiemThiCrawler:
 
                         if self.verify_response(resp.url, resp.content):
                             rows = self.extract_scores_from_html(resp.content)
+                            if rows is None and NOT_FOUND_TEXT.encode("utf-8") in resp.content:
+                                rows = []
                             if rows is None:
                                 # Trang lạ: không lưu trạng thái, lần chạy sau sẽ tra lại
                                 print(f"[{num}] Không thấy bảng kết quả")
+                            elif not rows:
+                                print(f"[{num}] Không có dữ liệu")
+                                if int(num) < max_found:
+                                    self._save_result(connection, num, [])
+                                else:
+                                    unconfirmed.append(num)
                             else:
+                                max_found = max(max_found, int(num))
+                                for gap in [s for s in unconfirmed if int(s) < max_found]:
+                                    self._save_result(connection, gap, [])
+                                    unconfirmed.remove(gap)
                                 values = [self.schema.row_from_cells(row) for row in rows]
                                 if any(v is None for v in values):
                                     print(f"[{num}] Số ô không khớp schema, không lưu")
@@ -387,6 +418,12 @@ class DiemThiCrawler:
 
                     if not solved:
                         next_round.append(num)
+
+                    # Chỉ cắt phần đuôi một lần; SBD lỗi trước điểm dừng vẫn được thử lại
+                    if not stopped and 0 < self.max_consecutive_empty <= len(unconfirmed):
+                        stopped = True
+                        print(f"Dừng sớm tại {num}: {len(unconfirmed)} SBD liên tiếp không có dữ liệu")
+                        break
 
                     time.sleep(random.uniform(self.min_delay, self.max_delay))
 
