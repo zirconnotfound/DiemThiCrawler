@@ -95,6 +95,17 @@ uv run Main.py
 
 4. Kết quả: chương trình lưu dữ liệu vào `data/output.sqlite3`. Sau khi kết thúc, `Main.py` sẽ gọi `SortWorker` để xuất file Excel (theo `OUTPUT_FILE` trong `.env`).
 
+### Chạy nhiều worker
+
+```bash
+uv run Main.py --workers 3
+```
+
+- Mỗi worker là một process riêng (session và CAPTCHA riêng), nhận từng khối `CHUNK_SIZE` số (mặc định 20) cho đến khi hết. Kết quả ghi chung vào `data/output.sqlite3`, Excel xuất một lần ở cuối.
+- Hàng đợi là file tạm `data/queue_<pid>.sqlite3`, tự xoá khi chạy xong. Worker chết giữa chừng thì khối của nó được giao lại.
+- `MIN_DELAY`/`MAX_DELAY` tính cho từng worker, nên tải lên server tăng theo số worker. Một worker gặp 429/502/503/504 hoặc trang "Hệ thống đang bận" thì tất cả cùng nghỉ.
+- Chỉ dùng cho một máy.
+
 ---
 
 ## 📂 Cấu trúc mã nguồn (tổng quan)
@@ -104,6 +115,8 @@ uv run Main.py
 ├── Crawler.py         # Luồng thu thập chính: điều khiển Playwright, xử lý CAPTCHA, lưu vào SQLite
 ├── Captcha.py         # Tiền xử lý ảnh CAPTCHA và gọi OCR (ddddocr)
 ├── Main.py            # Entrypoint: load .env, khởi tạo Crawler, gọi exporter
+├── Parallel.py        # Chạy nhiều worker (--workers N)
+├── WorkQueue.py       # Hàng đợi chia việc giữa các worker (SQLite)
 ├── Schema.py          # Đọc khai báo cấu trúc bảng (cột, nhóm, sắp xếp) từ .env
 ├── SortWorker.py      # Nhóm/ sắp xếp/ xuất dữ liệu ra Excel theo schema
 ├── pyproject.toml     # Khai báo thư viện (uv)

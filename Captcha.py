@@ -30,6 +30,7 @@ from typing import Callable, Optional, Union
 import cv2
 import numpy as np
 import ddddocr
+import onnxruntime
 from PIL import Image
 
 CHARSET: Optional[str] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -40,7 +41,31 @@ THRESH_FACTOR = 0.75               # ngưỡng = 0.75 x Otsu -> chỉ giữ vùn
 OPEN_K = 5                         # mở hình thái học để cắt cầu nối nhiễu; 7 sạch hơn nhưng có thể ăn nét mảnh
 MIN_AREA_RATIO = 0.004             # bỏ thành phần < 0.4% diện tích ảnh
 
-OCR = ddddocr.DdddOcr(show_ad=False)
+
+def _create_ocr() -> "ddddocr.DdddOcr":
+    """
+    OCR_THREADS > 0 giới hạn số luồng ONNX của process này. Chế độ nhiều worker đặt bằng 1:
+    mặc định mỗi process lấy hết số nhân, chạy song song sẽ tranh nhau và chậm đi nhiều.
+    ddddocr không cho truyền tuỳ chọn nên phải bọc InferenceSession lúc khởi tạo.
+    """
+    threads = int(os.getenv("OCR_THREADS") or 0)
+    if threads <= 0:
+        return ddddocr.DdddOcr(show_ad=False)
+    original = onnxruntime.InferenceSession
+
+    def limited(*args, **kwargs):
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = threads
+        return original(*args, sess_options=options, **kwargs)
+
+    onnxruntime.InferenceSession = limited
+    try:
+        return ddddocr.DdddOcr(show_ad=False)
+    finally:
+        onnxruntime.InferenceSession = original
+
+
+OCR = _create_ocr()
 if CHARSET:
     OCR.set_ranges(CHARSET)
 

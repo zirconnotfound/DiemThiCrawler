@@ -1,10 +1,23 @@
 from Crawler import DiemThiCrawler as Crawler
 from SortWorker import ExcelExporter as Exporter
 from Schema import load_schema
+from Parallel import run_parallel
+import argparse
+import multiprocessing
 import os
 from dotenv import load_dotenv
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Tra cứu điểm thi theo dải số báo danh")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="số worker (process) chạy song song, mặc định 1")
+    args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers phải >= 1")
+    return args
+
 def main():
+    args = parse_args()
     load_dotenv()
     # Trang tra cứu; bỏ trống thì dùng mặc định trong Crawler
     url = os.getenv("URL")
@@ -25,7 +38,10 @@ def main():
     # Cấu trúc bảng (cột, nhóm, sắp xếp) khai báo qua .env, xem Schema.py
     schema = load_schema()
 
-    crawler = Crawler(
+    # Số SBD trong một khối công việc khi chạy nhiều worker
+    chunk_size = int(os.getenv("CHUNK_SIZE", "20"))
+
+    crawler_args = dict(
         start=start,
         end=end,
         max_captcha_attempts=max_captcha_attempts,
@@ -40,9 +56,13 @@ def main():
         item_id=item_id,
         max_consecutive_empty=max_consecutive_empty,
     )
+    crawler = Crawler(**crawler_args)
 
     # Run the crawler to populate the database
-    crawler.run()
+    if args.workers == 1:
+        crawler.run()
+    else:
+        run_parallel(crawler, crawler_args, args.workers, chunk_size)
 
     output_excel = os.getenv("OUTPUT_FILE", "output.xlsx")
     exporter = Exporter(
@@ -53,4 +73,5 @@ def main():
     exporter.process_and_export_from_database()
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()   # cần khi đóng gói bằng pyinstaller
     main()

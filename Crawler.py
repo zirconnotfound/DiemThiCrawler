@@ -17,8 +17,14 @@ from Schema import Schema, SchemaError, load_schema
 
 CAPTCHA_FIELDS = ("captcha_code", "captcha_check", "BDC_UserSpecifiedCaptchaId")
 
-THROTTLE_STATUSES = (429, 503)
+THROTTLE_STATUSES = (429, 502, 503, 504)
 MAX_BACKOFF_SECONDS = 300.0
+# Trang "Hệ thống đang bận" của cổng được trả kèm HTTP 200, chỉ nhận ra được qua nội dung
+BUSY_MARKER = b"502 bad gateway"
+
+
+class ServerBusyError(Exception):
+    """Server trả trang báo bận thay cho nội dung được yêu cầu."""
 
 # Trang trả về khi SBD không tồn tại: không có bảng, chỉ có dòng thông báo này
 NOT_FOUND_TEXT = "Không tìm thấy kết quả tìm kiếm"
@@ -141,6 +147,13 @@ class DiemThiCrawler:
         self.min_delay = float(min_delay)
         self.max_delay = float(max_delay)
 
+        # Chế độ nhiều worker gắn vào đây để mọi worker cùng tạm nghỉ khi server quá tải
+        self.before_attempt = lambda: None
+        self.on_throttle = lambda delay: None
+
+        self._session_ready = False   # đã mở được trang form (có cookie) hay chưa
+        self._busy_count = 0          # số lần liên tiếp server báo bận
+
         self.session = requests.Session()
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (DiemThiCrawler)",
@@ -156,7 +169,13 @@ class DiemThiCrawler:
             raise ValueError("Chưa cấu hình form_page_path")
         r = self.session.get(self.base + self.form_page_path, timeout=self.timeout)
         r.raise_for_status()
+        self._check_busy(r.content)
+        self._session_ready = True
         return r
+
+    def _check_busy(self, body: bytes) -> None:
+        if BUSY_MARKER in body.lower():
+            raise ServerBusyError("Server trả trang 'Hệ thống đang bận'")
 
     def fetch_captcha(self) -> bytes:
         """
@@ -173,6 +192,8 @@ class DiemThiCrawler:
         r = self.session.get(self.base + self.captcha_path, params=params, timeout=self.timeout)
         r.raise_for_status()
         body = r.content
+        if body.lstrip().startswith(b"<"):   # HTML thay vì ảnh
+            raise ServerBusyError("Server trả trang HTML thay cho ảnh CAPTCHA")
         return body if body[:3] == b"\xff\xd8\xff" else decode_image_body(body)
 
     def submit(self, answer: str, fields: dict) -> requests.Response:
@@ -221,7 +242,8 @@ class DiemThiCrawler:
 
     def _get_connection(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.database_path), exist_ok=True)
-        connection = sqlite3.connect(self.database_path)
+        # timeout: chờ khi worker khác đang ghi
+        connection = sqlite3.connect(self.database_path, timeout=30)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -310,17 +332,98 @@ class DiemThiCrawler:
         return read_captcha(image_bytes)
 
     def _backoff(self, error: Exception, attempt: int) -> None:
-        """Nếu server trả 429/503 thì chờ theo Retry-After, không có thì tăng dần theo cấp số nhân."""
+        """Chờ khi server quá tải: theo Retry-After, không có thì tăng dần theo cấp số nhân."""
         response = getattr(error, "response", None)
-        if response is None or response.status_code not in THROTTLE_STATUSES:
+        if isinstance(error, ServerBusyError):
+            self._busy_count += 1
+            self._session_ready = False   # phiên mở lúc server bận có thể thiếu cookie
+            reason = str(error)
+            delay = self.max_delay * 5 * 2 ** min(self._busy_count - 1, 10)
+        elif response is not None and response.status_code in THROTTLE_STATUSES:
+            reason = f"Server trả {response.status_code}"
+            try:
+                delay = float(response.headers.get("Retry-After", ""))
+            except ValueError:
+                delay = self.max_delay * 2 ** attempt
+        else:
             return
-        try:
-            delay = float(response.headers.get("Retry-After", ""))
-        except ValueError:
-            delay = self.max_delay * 2 ** attempt
         delay = min(max(delay, self.min_delay), MAX_BACKOFF_SECONDS)
-        print(f"Server trả {response.status_code}, chờ {delay:.1f}s")
+        print(f"{reason}, chờ {delay:.1f}s")
+        self.on_throttle(delay)
         time.sleep(delay)
+
+    def pending_numbers(self, connection: sqlite3.Connection) -> list:
+        """Các SBD trong khoảng start..end chưa tra xong, theo thứ tự tăng dần."""
+        existing_sbds = self._load_existing_sbds(connection)
+        return [
+            str(n) for n in range(self.start, self.end + 1)
+            if str(n) not in existing_sbds
+        ]
+
+    def start_session(self) -> None:
+        """Mở trang form: lấy cookie JWT ban đầu."""
+        if self.form_page_path:
+            try:
+                self.open_form_page()
+            except Exception as e:
+                print(f"Warning: could not open form page: {e}")
+                self._backoff(e, 1)
+
+    def lookup(self, num: str):
+        """
+        Tra một SBD, thử lại tối đa max_captcha_attempts lần.
+        Trả về (đã_trả_lời, rows): rows = [] là không có dữ liệu, None là trang lạ.
+        """
+        for attempt in range(1, self.max_captcha_attempts + 1):
+            self.before_attempt()
+            try:
+                if self.form_page_path and not self._session_ready:
+                    self.open_form_page()
+                captcha_bytes = self.fetch_captcha()
+                captcha_solution = self.solve_captcha(captcha_bytes)
+            except Exception as e:
+                print(f"Error fetching/solving CAPTCHA for {num} "
+                      f"(attempt {attempt}/{self.max_captcha_attempts}): {e}")
+                if attempt == self.max_captcha_attempts:
+                    print(f"Failed to solve CAPTCHA for {num} "
+                          f"after {self.max_captcha_attempts} attempts.")
+                self._backoff(e, attempt)
+                continue
+
+            if not captcha_solution:
+                print(f"Bỏ qua {num}: không có đáp án CAPTCHA.")
+                break
+
+            fields = self._build_fields(num)
+            try:
+                resp = self.submit(captcha_solution.strip(), fields)
+                resp.raise_for_status()
+                self._check_busy(resp.content)
+            except Exception as e:
+                print(f"Error submitting for {num} (attempt {attempt}): {e}")
+                self._backoff(e, attempt)
+                continue
+
+            if self.verify_response(resp.url, resp.content):
+                self._busy_count = 0
+                rows = self.extract_scores_from_html(resp.content)
+                if rows is None and NOT_FOUND_TEXT.encode("utf-8") in resp.content:
+                    rows = []
+                return True, rows
+
+            print(f"No valid response for {num} on attempt "
+                  f"{attempt}/{self.max_captcha_attempts}. Retrying...")
+
+        return False, None
+
+    def save_rows(self, connection: sqlite3.Connection, num: str, rows: list) -> None:
+        """Ghi các dòng điểm của một SBD nếu khớp schema."""
+        values = [self.schema.row_from_cells(row) for row in rows]
+        if any(v is None for v in values):
+            print(f"[{num}] Số ô không khớp schema, không lưu")
+        else:
+            self._save_result(connection, num, values)
+            print(f"[{num}] OK - {len(rows)} dòng")
 
     def run(self) -> None:
         if not self.post_path:
@@ -328,22 +431,12 @@ class DiemThiCrawler:
 
         with closing(self._get_connection()) as connection:
             self._ensure_tables(connection)
-            existing_sbds = self._load_existing_sbds(connection)
-            pending_numbers = [
-                str(n) for n in range(self.start, self.end + 1)
-                if str(n) not in existing_sbds
-            ]
+            pending_numbers = self.pending_numbers(connection)
             if not pending_numbers:
                 print("No pending SBDs to crawl. Exiting early.")
                 return
 
-            # Mở trang form: lấy cookie JWT ban đầu
-            if self.form_page_path:
-                try:
-                    self.open_form_page()
-                except Exception as e:
-                    print(f"Warning: could not open form page: {e}")
-                    self._backoff(e, 1)
+            self.start_session()
 
             max_found = self._max_found_sbd(connection)
             # SBD không tìm thấy nằm trên max_found. Chưa lưu vì có thể đã vượt quá SBD cuối
@@ -358,66 +451,25 @@ class DiemThiCrawler:
                 next_round = []
 
                 for num in list(pending_numbers):
-                    solved = False
-
-                    for attempt in range(1, self.max_captcha_attempts + 1):
-                        try:
-                            captcha_bytes = self.fetch_captcha()
-                            captcha_solution = self.solve_captcha(captcha_bytes)
-                        except Exception as e:
-                            print(f"Error fetching/solving CAPTCHA for {num} "
-                                  f"(attempt {attempt}/{self.max_captcha_attempts}): {e}")
-                            if attempt == self.max_captcha_attempts:
-                                print(f"Failed to solve CAPTCHA for {num} "
-                                      f"after {self.max_captcha_attempts} attempts.")
-                            self._backoff(e, attempt)
-                            continue
-
-                        if not captcha_solution:
-                            print(f"Bỏ qua {num}: không có đáp án CAPTCHA.")
-                            break
-
-                        fields = self._build_fields(num)
-                        try:
-                            resp = self.submit(captcha_solution.strip(), fields)
-                            resp.raise_for_status()
-                        except Exception as e:
-                            print(f"Error submitting for {num} (attempt {attempt}): {e}")
-                            self._backoff(e, attempt)
-                            continue
-
-                        if self.verify_response(resp.url, resp.content):
-                            rows = self.extract_scores_from_html(resp.content)
-                            if rows is None and NOT_FOUND_TEXT.encode("utf-8") in resp.content:
-                                rows = []
-                            if rows is None:
-                                # Trang lạ: không lưu trạng thái, lần chạy sau sẽ tra lại
-                                print(f"[{num}] Không thấy bảng kết quả")
-                            elif not rows:
-                                print(f"[{num}] Không có dữ liệu")
-                                if int(num) < max_found:
-                                    self._save_result(connection, num, [])
-                                else:
-                                    unconfirmed.append(num)
-                            else:
-                                max_found = max(max_found, int(num))
-                                for gap in [s for s in unconfirmed if int(s) < max_found]:
-                                    self._save_result(connection, gap, [])
-                                    unconfirmed.remove(gap)
-                                values = [self.schema.row_from_cells(row) for row in rows]
-                                if any(v is None for v in values):
-                                    print(f"[{num}] Số ô không khớp schema, không lưu")
-                                else:
-                                    self._save_result(connection, num, values)
-                                    print(f"[{num}] OK - {len(rows)} dòng")
-                            solved = True
-                            break
-                        else:
-                            print(f"No valid response for {num} on attempt "
-                                  f"{attempt}/{self.max_captcha_attempts}. Retrying...")
+                    solved, rows = self.lookup(num)
 
                     if not solved:
                         next_round.append(num)
+                    elif rows is None:
+                        # Trang lạ: không lưu trạng thái, lần chạy sau sẽ tra lại
+                        print(f"[{num}] Không thấy bảng kết quả")
+                    elif not rows:
+                        print(f"[{num}] Không có dữ liệu")
+                        if int(num) < max_found:
+                            self._save_result(connection, num, [])
+                        else:
+                            unconfirmed.append(num)
+                    else:
+                        max_found = max(max_found, int(num))
+                        for gap in [s for s in unconfirmed if int(s) < max_found]:
+                            self._save_result(connection, gap, [])
+                            unconfirmed.remove(gap)
+                        self.save_rows(connection, num, rows)
 
                     # Chỉ cắt phần đuôi một lần; SBD lỗi trước điểm dừng vẫn được thử lại
                     if not stopped and 0 < self.max_consecutive_empty <= len(unconfirmed):
